@@ -1,0 +1,51 @@
+# Namespace, guard-rails and the identity the pods run as. Applied by a cluster admin (you), not by Jenkins.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: petclinic
+  labels:
+    app.kubernetes.io/part-of: petclinic
+    # Pod Security Admission. "baseline" is enforced (blocks privileged pods, host networking, hostPath ...).
+    # Our pods already satisfy "restricted"; warn/audit tell us if anything drifts. Raise enforce to
+    # "restricted" in Phase 10, after the Jenkins smoke-test pod gets a restricted securityContext (Phase 7).
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted
+---
+# The application never calls the Kubernetes API, so its pods get no API token at all.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: petclinic-app
+  namespace: petclinic
+automountServiceAccountToken: false
+---
+# Cap the namespace so a mistake (or a runaway HPA in Phase 8) cannot consume the whole two-node cluster.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: petclinic-quota
+  namespace: petclinic
+spec:
+  hard:
+    pods: "20"
+    requests.cpu: "4"
+    requests.memory: 6Gi
+    limits.memory: 10Gi
+---
+# Defaults for pods that do not declare resources (for example the Jenkins smoke-test pod).
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: petclinic-limits
+  namespace: petclinic
+spec:
+  limits:
+    - type: Container
+      defaultRequest:
+        cpu: 50m
+        memory: 64Mi
+      default:
+        memory: 128Mi
+      max:
+        memory: 1Gi

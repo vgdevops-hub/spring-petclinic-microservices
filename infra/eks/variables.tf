@@ -41,6 +41,12 @@ variable "extra_api_cidrs" {
   default     = []
 }
 
+variable "allow_jenkins_api" {
+  description = "Allow the Jenkins server's current public IP to reach the Kubernetes API. Set false for sessions where you deploy by hand and Jenkins is stopped (-var allow_jenkins_api=false)"
+  type        = bool
+  default     = true
+}
+
 variable "app_namespace" {
   description = "Namespace the Jenkins role may deploy into"
   type        = string
