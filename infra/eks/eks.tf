@@ -13,12 +13,13 @@ data "terraform_remote_state" "bootstrap" {
 # Jenkins uses an AWS-assigned public IP that changes on every stop/start, so look up the LIVE address
 # at plan time (the value stored in the bootstrap state can be stale). The instance must be running.
 data "aws_instance" "jenkins" {
+  count       = var.allow_jenkins_api ? 1 : 0
   instance_id = data.terraform_remote_state.bootstrap.outputs.jenkins_instance_id
 }
 
 locals {
-  jenkins_cidr = "${data.aws_instance.jenkins.public_ip}/32"
-  api_cidrs    = distinct(concat([var.my_ip_cidr, local.jenkins_cidr], var.extra_api_cidrs))
+  jenkins_cidrs = var.allow_jenkins_api ? ["${data.aws_instance.jenkins[0].public_ip}/32"] : []
+  api_cidrs     = distinct(concat([var.my_ip_cidr], local.jenkins_cidrs, var.extra_api_cidrs))
 }
 
 data "aws_iam_policy_document" "eks_assume" {
@@ -49,8 +50,8 @@ resource "aws_eks_cluster" "main" {
 
   vpc_config {
     subnet_ids              = aws_subnet.public[*].id
-    endpoint_private_access = true            # nodes talk to the API privately
-    endpoint_public_access  = true            # kubectl from your laptop and Jenkins...
+    endpoint_private_access = true # nodes talk to the API privately
+    endpoint_public_access  = true # kubectl from your laptop and Jenkins...
     public_access_cidrs     = local.api_cidrs # ...but ONLY from these addresses
   }
 
@@ -69,8 +70,8 @@ resource "aws_eks_cluster" "main" {
 
   lifecycle {
     precondition {
-      condition     = data.aws_instance.jenkins.public_ip != ""
-      error_message = "The Jenkins instance has no public IP. Start it first (bash scripts/jenkins-session.sh start), then run terraform again."
+      condition     = !var.allow_jenkins_api || try(data.aws_instance.jenkins[0].public_ip, "") != ""
+      error_message = "The Jenkins instance has no public IP. Start it first (bash scripts/jenkins-session.sh start), or plan without Jenkins access: terraform apply -var allow_jenkins_api=false"
     }
   }
 
