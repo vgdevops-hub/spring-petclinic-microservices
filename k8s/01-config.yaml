@@ -31,4 +31,4 @@ metadata:
     app.kubernetes.io/part-of: petclinic
 data:
   SPRING_CLOUD_CONFIG_SERVER_GIT_URI: "https://github.com/vgdevops-hub/spring-petclinic-microservices-config"
-  SPRING_CLOUD_CONFIG_SERVER_GIT_DEFAULTLABEL: "main"vgdevops-hub
+  SPRING_CLOUD_CONFIG_SERVER_GIT_DEFAULTLABEL: "main"
