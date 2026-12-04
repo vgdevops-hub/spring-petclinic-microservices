@@ -1,0 +1,34 @@
+# Applied by scripts/k8s-ingress.sh, which fills in the three __PLACEHOLDERS__.
+# Creates an internet-facing Application Load Balancer through the AWS Load Balancer Controller.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: petclinic
+  namespace: petclinic
+  labels:
+    app.kubernetes.io/part-of: petclinic
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip              # straight to pod IPs, no extra NodePort hop
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80},{"HTTPS":443}]'
+    alb.ingress.kubernetes.io/ssl-redirect: "443"          # HTTP -> HTTPS
+    alb.ingress.kubernetes.io/certificate-arn: __CERT_ARN__
+    alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+    alb.ingress.kubernetes.io/healthcheck-path: /actuator/health
+    alb.ingress.kubernetes.io/success-codes: "200"
+    alb.ingress.kubernetes.io/healthcheck-interval-seconds: "15"
+    # Lab safety: only your public IP may reach the load balancer. The script sets this unless OPEN=1.
+    alb.ingress.kubernetes.io/inbound-cidrs: __INBOUND_CIDRS__
+spec:
+  ingressClassName: alb
+  rules:
+    - host: __HOSTNAME__
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: api-gateway
+                port:
+                  number: 8080
