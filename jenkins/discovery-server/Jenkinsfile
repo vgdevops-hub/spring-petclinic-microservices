@@ -200,6 +200,13 @@ pipeline {
                       --image=public.ecr.aws/docker/library/busybox:1.36 -- wget -qO- -T 5 "http://$SERVICE:$SERVICE_PORT/actuator/health" \
                       2>&1 | grep -q '"status":"UP"'
                   '''
+                  // 4) Record this image as VERIFIED (newest last, keep 5). The manual rollback chooses from this list,
+                  //    so it can never land on a broken or drill image that merely sits in the revision history.
+                  sh '''
+                    OLD="$(kubectl -n "$K8S_NAMESPACE" get deployment/"$SERVICE" -o jsonpath='{.metadata.annotations.petclinic-verified-images}')"
+                    NEWLIST="$({ printf '%s' "$OLD" | xargs -n1 | grep -vxF "$IMAGE_URI" || true; echo "$IMAGE_URI"; } | grep -v '^$' | tail -5 | paste -sd' ' -)"
+                    kubectl -n "$K8S_NAMESPACE" annotate deployment/"$SERVICE" petclinic-verified-images="$NEWLIST" --overwrite
+                  '''
                 } catch (err) {
                   echo "Deployment verification failed: ${err}. Rolling back to the previous revision (no rebuild)."
                   sh '''
@@ -225,8 +232,36 @@ pipeline {
           def to = params.ROLLBACK_REVISION?.trim() ? "--to-revision=${params.ROLLBACK_REVISION.trim()}" : ''
           withEnv(["KUBECONFIG=${env.WORKSPACE}/.kubeconfig", "TO=${to}"]) {
             sh 'aws eks update-kubeconfig --name "$EKS_CLUSTER" --region "$AWS_REGION"'
-            sh 'kubectl -n "$K8S_NAMESPACE" rollout undo deployment/"$SERVICE" $TO'
-            sh 'kubectl -n "$K8S_NAMESPACE" rollout status deployment/"$SERVICE" --timeout=420s'
+            sh '''
+              NS="$K8S_NAMESPACE"
+              kubectl -n "$NS" rollout history deployment/"$SERVICE"
+              CURRENT="$(kubectl -n "$NS" get deployment/"$SERVICE" -o jsonpath='{.spec.template.spec.containers[0].image}')"
+              LIST="$(kubectl -n "$NS" get deployment/"$SERVICE" -o jsonpath='{.metadata.annotations.petclinic-verified-images}')"
+              echo "Running now     : $CURRENT"
+              echo "Verified images : $LIST"
+
+              if [ -n "$TO" ]; then
+                # an explicit Kubernetes revision was requested
+                kubectl -n "$NS" rollout undo deployment/"$SERVICE" $TO
+              else
+                # default: newest VERIFIED image that is not the one running now (no rebuild, the image is already in ECR)
+                TARGET="$(printf '%s' "$LIST" | xargs -n1 | grep -v '^$' | grep -vxF "$CURRENT" | tail -1 || true)"
+                if [ -z "$TARGET" ]; then
+                  echo "No earlier verified image is recorded: falling back to the previous Kubernetes revision."
+                  kubectl -n "$NS" rollout undo deployment/"$SERVICE"
+                else
+                  echo "Rolling back to verified image: $TARGET"
+                  kubectl -n "$NS" annotate deployment/"$SERVICE" kubernetes.io/change-cause="manual rollback to $TARGET (build $BUILD_NUMBER)" --overwrite
+                  kubectl -n "$NS" set image deployment/"$SERVICE" "$SERVICE=$TARGET"
+                  # the image we rolled back FROM is no longer trusted, so the next rollback goes one step further back
+                  REMAIN="$(printf '%s' "$LIST" | xargs -n1 | grep -v '^$' | grep -vxF "$CURRENT" | paste -sd' ' - || true)"
+                  kubectl -n "$NS" annotate deployment/"$SERVICE" petclinic-verified-images="$REMAIN" --overwrite
+                fi
+              fi
+
+              kubectl -n "$NS" rollout status deployment/"$SERVICE" --timeout=420s
+              echo "Now running: $(kubectl -n "$NS" get deployment/"$SERVICE" -o jsonpath='{.spec.template.spec.containers[0].image}')"
+            '''
           }
           env.ROLLED_BACK = 'true'
         }
