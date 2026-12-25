@@ -7,20 +7,28 @@ cd "$(dirname "$0")/.."
 OUT=k8s/services
 mkdir -p "$OUT"
 
-# service  port  cpu_request  mem_request  mem_limit  waits_for(none|config|config+discovery)
+# service  port  cpu_request  mem_request  mem_limit  waits_for(none|config|config+discovery)  hpa(yes|no)
+# hpa=yes: replicas are owned by a HorizontalPodAutoscaler (k8s/autoscaling.yaml), so the Deployment omits them.
+# Only stateless / read-only services get an HPA: customers and visits keep data in a per-pod in-memory database.
 SERVICES=(
-  "config-server     8888 200m 384Mi 512Mi none"
-  "discovery-server  8761 200m 384Mi 512Mi config"
-  "api-gateway       8080 250m 384Mi 768Mi config+discovery"
-  "customers-service 8081 200m 384Mi 768Mi config+discovery"
-  "visits-service    8082 200m 384Mi 768Mi config+discovery"
-  "vets-service      8083 200m 384Mi 768Mi config+discovery"
-  "admin-server      9090 200m 384Mi 512Mi config+discovery"
+  "config-server     8888 200m 384Mi 512Mi none             no"
+  "discovery-server  8761 200m 384Mi 512Mi config           no"
+  "api-gateway       8080 250m 384Mi 768Mi config+discovery yes"
+  "customers-service 8081 200m 384Mi 768Mi config+discovery no"
+  "visits-service    8082 200m 384Mi 768Mi config+discovery no"
+  "vets-service      8083 200m 384Mi 768Mi config+discovery yes"
+  "admin-server      9090 200m 384Mi 512Mi config+discovery no"
 )
 
 for row in "${SERVICES[@]}"; do
-  read -r svc port cpu memreq memlim deps <<< "$row"
+  read -r svc port cpu memreq memlim deps hpa <<< "$row"
   f="$OUT/$svc.yaml"
+
+  if [ "$hpa" = "yes" ]; then
+    replicas_line="  # replicas: managed by the HorizontalPodAutoscaler (k8s/autoscaling.yaml)"
+  else
+    replicas_line="  replicas: 1   # the demo database is in-memory per pod, so more replicas would hold different data"
+  fi
 
   case "$deps" in
     none)             urls="" ;;
@@ -39,7 +47,7 @@ metadata:
     app.kubernetes.io/name: $svc
     app.kubernetes.io/part-of: petclinic
 spec:
-  replicas: 1   # the demo database is in-memory per pod, so more replicas would hold different data (see Phase 8 notes)
+$replicas_line
   revisionHistoryLimit: 5   # rollback targets for "kubectl rollout undo"
   strategy:
     type: RollingUpdate
