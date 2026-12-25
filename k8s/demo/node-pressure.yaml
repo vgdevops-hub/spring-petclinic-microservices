@@ -1,0 +1,32 @@
+# Node-autoscaling test: pods that only RESERVE CPU. When they no longer fit on the two nodes they stay Pending,
+# and the Cluster Autoscaler adds a node (up to the node group maximum of 3).
+#   start : kubectl apply -f k8s/demo/node-pressure.yaml && kubectl -n autoscale-demo scale deployment inflate --replicas=3
+#   stop  : kubectl delete -f k8s/demo/node-pressure.yaml     (the extra node is removed after a few idle minutes)
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: autoscale-demo
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inflate
+  namespace: autoscale-demo
+spec:
+  replicas: 0
+  selector:
+    matchLabels:
+      app: inflate
+  template:
+    metadata:
+      labels:
+        app: inflate
+    spec:
+      terminationGracePeriodSeconds: 0
+      containers:
+        - name: pause
+          image: public.ecr.aws/eks-distro/kubernetes/pause:3.7
+          resources:
+            requests:
+              cpu: "1"
+              memory: 256Mi

@@ -10,3 +10,4 @@ resources:
   - services/visits-service.yaml
   - services/vets-service.yaml
   - services/admin-server.yaml
+  - autoscaling.yaml

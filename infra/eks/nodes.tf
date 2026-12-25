@@ -71,9 +71,10 @@ resource "aws_eks_node_group" "main" {
 }
 
 # Managed add-ons. EKS installs vpc-cni, kube-proxy and CoreDNS itself at cluster creation;
-# OVERWRITE lets Terraform adopt them. eks-pod-identity-agent is used by the Load Balancer Controller in Phase 6.
+# OVERWRITE lets Terraform adopt them. eks-pod-identity-agent is used by the Load Balancer Controller (Phase 6) and the
+# Cluster Autoscaler (Phase 8). metrics-server (a community add-on, no IAM needed) feeds "kubectl top" and the HPAs.
 locals {
-  addons = ["vpc-cni", "kube-proxy", "coredns", "eks-pod-identity-agent"]
+  addons = ["vpc-cni", "kube-proxy", "coredns", "eks-pod-identity-agent", "metrics-server"]
 }
 
 resource "aws_eks_addon" "this" {

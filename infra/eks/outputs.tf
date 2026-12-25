@@ -27,3 +27,18 @@ output "api_access_cidrs" {
   description = "Addresses allowed to reach the Kubernetes API"
   value       = local.api_cidrs
 }
+
+output "lbc_role_arn" {
+  description = "IAM role used by the AWS Load Balancer Controller through Pod Identity"
+  value       = aws_iam_role.lbc.arn
+}
+
+output "node_group_asg_name" {
+  description = "Auto Scaling group behind the managed node group (used by the Cluster Autoscaler)"
+  value       = local.asg_name
+}
+
+output "log_group_name" {
+  description = "CloudWatch log group the application logs are written to"
+  value       = local.log_group_name
+}

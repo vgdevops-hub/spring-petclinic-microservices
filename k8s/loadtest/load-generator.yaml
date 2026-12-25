@@ -1,0 +1,48 @@
+# Pod-autoscaling test: a few busy loops calling the gateway (which calls vets-service).
+#   start : kubectl apply -f k8s/loadtest/load-generator.yaml
+#   more  : kubectl -n petclinic scale deployment load-generator --replicas=8
+#   stop  : kubectl delete -f k8s/loadtest/load-generator.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: load-generator
+  namespace: petclinic
+  labels:
+    app.kubernetes.io/name: load-generator
+    app.kubernetes.io/part-of: petclinic-loadtest
+spec:
+  replicas: 4
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: load-generator
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: load-generator
+        app.kubernetes.io/part-of: petclinic-loadtest
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 0
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: load
+          image: public.ecr.aws/docker/library/busybox:1.36
+          command: ["sh", "-c"]
+          args:
+            - while true; do wget -q -O /dev/null -T 5 http://api-gateway:8080/api/vet/vets; done
+          resources:
+            requests:
+              cpu: 50m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

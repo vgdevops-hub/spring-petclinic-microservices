@@ -8,7 +8,7 @@ metadata:
     app.kubernetes.io/name: admin-server
     app.kubernetes.io/part-of: petclinic
 spec:
-  replicas: 1   # the demo database is in-memory per pod, so more replicas would hold different data (see Phase 8 notes)
+  replicas: 1   # the demo database is in-memory per pod, so more replicas would hold different data
   revisionHistoryLimit: 5   # rollback targets for "kubectl rollout undo"
   strategy:
     type: RollingUpdate

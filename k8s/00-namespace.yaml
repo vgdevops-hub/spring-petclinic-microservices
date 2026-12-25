@@ -28,7 +28,7 @@ metadata:
   namespace: petclinic
 spec:
   hard:
-    pods: "20"
+    pods: "30"
     requests.cpu: "4"
     requests.memory: 6Gi
     limits.memory: 10Gi
