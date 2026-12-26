@@ -75,3 +75,8 @@ variable "ecr_keep_images" {
   type        = number
   default     = 10
 }
+variable "log_retention_days" {
+  description = "How long application logs are kept in CloudWatch (cost control)"
+  type        = number
+  default     = 7
+}

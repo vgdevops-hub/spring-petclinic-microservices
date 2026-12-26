@@ -34,3 +34,7 @@ output "ssm_port_forward_command" {
 output "jenkins_initial_password_hint" {
   value = "In the SSM shell run: sudo cat /var/lib/jenkins/secrets/initialAdminPassword"
 }
+output "log_group_name" {
+  description = "CloudWatch log group that receives the application logs"
+  value       = aws_cloudwatch_log_group.app.name
+}

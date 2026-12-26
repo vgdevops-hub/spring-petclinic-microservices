@@ -17,6 +17,9 @@ data:
   SPRING_LIFECYCLE_TIMEOUTPERSHUTDOWNPHASE: 20s
   # /actuator/health/liveness and /readiness (Spring Boot also turns these on automatically inside Kubernetes).
   MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: "true"
+  # One JSON object per log event, for CloudWatch Logs Insights.
+  LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
+
 ---
 # Used by the Config Server only. EDIT before the first deploy:
 #   1) set your GitHub username in the URL (your FORK of the config repository)

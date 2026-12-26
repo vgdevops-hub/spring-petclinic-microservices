@@ -1,0 +1,43 @@
+# Alert rules. Alertmanager is off in the lab, so these show up as firing/pending in Prometheus and Grafana only.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: petclinic
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/part-of: petclinic
+spec:
+  groups:
+    - name: petclinic
+      rules:
+        - alert: PetclinicServiceDown
+          expr: up{namespace="petclinic"} == 0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "{{ $labels.service }} is not being scraped / is down"
+        - alert: PetclinicHighErrorRate
+          expr: |
+            sum by (service) (rate(http_server_requests_seconds_count{namespace="petclinic",status=~"5.."}[5m]))
+              / sum by (service) (rate(http_server_requests_seconds_count{namespace="petclinic"}[5m])) > 0.05
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.service }}: more than 5% of requests fail with 5xx"
+        - alert: PetclinicHeapNearLimit
+          expr: |
+            sum by (service, pod) (jvm_memory_used_bytes{namespace="petclinic",area="heap"})
+              / sum by (service, pod) (jvm_memory_max_bytes{namespace="petclinic",area="heap"}) > 0.9
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.pod }}: JVM heap above 90% for 10 minutes"
+        - alert: PetclinicPodRestarting
+          expr: increase(kube_pod_container_status_restarts_total{namespace="petclinic"}[15m]) > 2
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.pod }} restarted more than twice in 15 minutes"

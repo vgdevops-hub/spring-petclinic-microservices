@@ -1,0 +1,29 @@
+# aws-for-fluent-bit chart 0.2.1 (AWS for Fluent Bit 3.2.1). The log group name and region are passed by scripts/logging-install.sh.
+serviceAccount:
+  create: true
+  name: aws-for-fluent-bit            # must match the Pod Identity association in infra/eks/logging.tf
+
+input:
+  # file names are <pod>_<namespace>_<container>-<id>.log, so this ships the petclinic namespace only (cost control)
+  path: "/var/log/containers/*_petclinic_*.log"
+
+filter:
+  mergeLog: "On"                      # JSON log lines are parsed...
+  mergeLogKey: "data"                 # ...and appear under the "data" key, next to the Kubernetes metadata
+  keepLog: "Off"                      # do not store the raw line a second time when it was parsed
+
+cloudWatch:
+  enabled: false                      # the old Go plugin; the C plugin below is used instead
+
+cloudWatchLogs:
+  enabled: true
+  match: "*"
+  logStreamPrefix: "petclinic-"
+  autoCreateGroup: false              # the group (and its retention) is managed by Terraform
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
