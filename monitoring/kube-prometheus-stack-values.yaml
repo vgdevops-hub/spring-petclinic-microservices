@@ -1,0 +1,73 @@
+# kube-prometheus-stack chart 94.6.0 (Prometheus, Grafana, operator, kube-state-metrics, node-exporter).
+# Lab sizing: no persistent volumes (data is lost when the cluster is destroyed), short retention, no Alertmanager.
+fullnameOverride: kps
+
+alertmanager:
+  enabled: false            # alert rules are still evaluated and visible in Prometheus and Grafana; no notifications are sent
+
+# EKS does not expose these control-plane components to scraping; leaving them on only creates permanently "down" targets
+kubeEtcd:
+  enabled: false
+kubeControllerManager:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeProxy:
+  enabled: false
+
+prometheus:
+  prometheusSpec:
+    replicas: 1
+    retention: 2d
+    # pick up ServiceMonitors, PodMonitors and rules from every namespace, not only ones labelled with the Helm release
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    resources:
+      requests:
+        cpu: 200m
+        memory: 512Mi
+      limits:
+        memory: 1Gi
+
+grafana:
+  admin:
+    existingSecret: grafana-admin     # created by scripts/monitoring-install.sh, never stored in Git
+    userKey: admin-user
+    passwordKey: admin-password
+  resources:
+    requests:
+      cpu: 100m
+      memory: 192Mi
+    limits:
+      memory: 384Mi
+  sidecar:
+    dashboards:
+      enabled: true
+      label: grafana_dashboard        # dashboards shipped as ConfigMaps with this label load automatically
+      labelValue: "1"
+      searchNamespace: ALL
+
+prometheusOperator:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 192Mi
+
+kube-state-metrics:
+  resources:
+    requests:
+      cpu: 20m
+      memory: 48Mi
+    limits:
+      memory: 128Mi
+
+prometheus-node-exporter:
+  resources:
+    requests:
+      cpu: 20m
+      memory: 24Mi
+    limits:
+      memory: 64Mi
