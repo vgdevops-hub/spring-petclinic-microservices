@@ -1,0 +1,147 @@
+# Ingress isolation for the petclinic namespace (enforced by the VPC CNI network policy engine, see infra/eks/nodes.tf).
+# Everything is denied by default; only the flows the application needs are opened.
+# Egress is not restricted yet: the Config Server must reach GitHub, pods need DNS and the AWS APIs.
+# Kubelet health probes and kubectl port-forward come from the node itself and are always allowed.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: petclinic
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress"]
+---
+# The load balancer (its addresses are inside the VPC range) and the admin console may reach the gateway
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-alb-to-gateway
+  namespace: petclinic
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: api-gateway
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - ipBlock:
+            cidr: 10.0.0.0/16        # the VPC (var.vpc_cidr); the ALB and its health checks come from here
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: admin-server
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+# Only the gateway (and the admin console, which polls actuator endpoints) may call the business services
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-gateway-and-admin-to-backends
+  namespace: petclinic
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: ["customers-service", "vets-service", "visits-service"]
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: ["api-gateway", "admin-server"]
+      ports:
+        - protocol: TCP
+          port: 8081
+        - protocol: TCP
+          port: 8082
+        - protocol: TCP
+          port: 8083
+---
+# Every service in the namespace needs the Config Server (settings) and Eureka (registry)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-namespace-to-infrastructure
+  namespace: petclinic
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: ["config-server", "discovery-server"]
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector: {}
+      ports:
+        - protocol: TCP
+          port: 8888
+        - protocol: TCP
+          port: 8761
+---
+# Prometheus (monitoring namespace) scrapes /actuator/prometheus on every service
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-prometheus-scrape
+  namespace: petclinic
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - protocol: TCP
+          port: 8080
+        - protocol: TCP
+          port: 8081
+        - protocol: TCP
+          port: 8082
+        - protocol: TCP
+          port: 8083
+        - protocol: TCP
+          port: 8761
+        - protocol: TCP
+          port: 8888
+        - protocol: TCP
+          port: 9090
+---
+# The Jenkins smoke-test pod (label set by the pipeline) and the Phase 8 load generators may call the services
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-smoke-test-and-loadtest
+  namespace: petclinic
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: smoke-test
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/part-of: petclinic-loadtest
+      ports:
+        - protocol: TCP
+          port: 8080
+        - protocol: TCP
+          port: 8081
+        - protocol: TCP
+          port: 8082
+        - protocol: TCP
+          port: 8083
+        - protocol: TCP
+          port: 8761
+        - protocol: TCP
+          port: 8888
+        - protocol: TCP
+          port: 9090
