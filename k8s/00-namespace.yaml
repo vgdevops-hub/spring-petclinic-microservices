@@ -5,10 +5,9 @@ metadata:
   name: petclinic
   labels:
     app.kubernetes.io/part-of: petclinic
-    # Pod Security Admission. "baseline" is enforced (blocks privileged pods, host networking, hostPath ...).
-    # Our pods already satisfy "restricted"; warn/audit tell us if anything drifts. Raise enforce to
-    # "restricted" in Phase 10, after the Jenkins smoke-test pod gets a restricted securityContext (Phase 7).
-    pod-security.kubernetes.io/enforce: baseline
+    # Pod Security Admission: "restricted" is ENFORCED. Our pods already comply (non-root, no privilege escalation, all capabilities
+    # dropped, seccomp RuntimeDefault), and so does the Jenkins smoke-test pod. Anything weaker is rejected at admission.
+    pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/warn: restricted
     pod-security.kubernetes.io/audit: restricted
 ---

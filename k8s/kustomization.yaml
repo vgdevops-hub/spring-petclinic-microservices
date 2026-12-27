@@ -11,3 +11,5 @@ resources:
   - services/vets-service.yaml
   - services/admin-server.yaml
   - autoscaling.yaml
+  - rbac.yaml
+  - network-policies.yaml

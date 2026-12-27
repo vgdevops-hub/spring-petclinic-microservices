@@ -1,0 +1,41 @@
+# What the Jenkins pipeline may do in the petclinic namespace - nothing more.
+# Jenkins's IAM role is mapped to the group "petclinic-deployers" by the EKS access entry (infra/eks/eks.tf).
+# Deliberately absent: secrets, configmaps, services, deleting or creating Deployments, any other namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: deployer
+  namespace: petclinic
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch", "patch", "update"]     # set image, annotate, rollout status, rollout undo
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["get", "list", "watch"]                        # rollout history and undo read the ReplicaSets
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "create", "delete"]    # the smoke-test pod
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods/attach"]
+    verbs: ["create"]                                      # kubectl run -i reads the smoke-test result
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: deployer
+  namespace: petclinic
+subjects:
+  - kind: Group
+    name: petclinic-deployers
+    apiGroup: rbac.authorization.k8s.io
+roleRef:
+  kind: Role
+  name: deployer
+  apiGroup: rbac.authorization.k8s.io
