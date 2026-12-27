@@ -100,7 +100,19 @@ variable "node_disk_gb" {
 }
 
 variable "enabled_cluster_log_types" {
-  description = "Control-plane logs sent to CloudWatch. Empty keeps cost minimal; add audit and authenticator in Phase 10"
+  description = "Control-plane logs sent to CloudWatch (group /aws/eks/<cluster>/cluster, created with a 7-day retention by the bootstrap stack). audit = who did what through the API; authenticator = IAM logins"
   type        = list(string)
-  default     = []
+  default     = ["audit", "authenticator"]
+}
+
+variable "eks_addon_registry_account" {
+  description = "AWS account that hosts the EKS add-on container images in YOUR region (602401143452 for ap-south-1; see the EKS 'Amazon container image registries' page for other regions)"
+  type        = string
+  default     = "602401143452"
+}
+
+variable "node_ecr_full_read" {
+  description = "Rollback switch: true attaches the broad AWS-managed ECR read policy to the nodes instead of the scoped one"
+  type        = bool
+  default     = false
 }
