@@ -1,0 +1,264 @@
+// EKS cluster upgrade pipeline (scripted). Job type: plain "Pipeline" job, "Pipeline script from SCM", branch main,
+// Script Path jenkins/eks-upgrade/Jenkinsfile. It never runs code from a feature branch.
+//
+// Flow (ACTION=UPGRADE): pre-flight and go/no-go -> change freeze -> control plane -> add-ons -> nodes -> controllers -> validation -> unfreeze.
+// Every Terraform stage is: plan -> plan guard (only the approved change) -> human approval -> apply -> verify -> human approval to continue.
+// Credentials: the pipeline assumes the dedicated IAM role petclinic-eks-upgrader for each step (short-lived), never the server's own role.
+properties([
+  parameters([
+    choice(name: 'ACTION', choices: ['UPGRADE', 'SYNC_ACCESS', 'ROLLBACK_ADDONS', 'UNFREEZE'],
+           description: 'UPGRADE = full workflow. SYNC_ACCESS = refresh the Kubernetes API allow-list (IPs changed). ROLLBACK_ADDONS = put add-ons back to ROLLBACK_VERSION. UNFREEZE = clear the change freeze after a failed run was resolved.'),
+    string(name: 'TARGET_VERSION', defaultValue: '', description: 'UPGRADE: the new Kubernetes minor, e.g. 1.36. Must equal what is committed in infra/eks/upgrade.auto.tfvars.json'),
+    string(name: 'OLD_VERSION', defaultValue: '', description: 'Only when RESUMING a half-finished upgrade: the version you started from, e.g. 1.35 (empty = detect from the live cluster)'),
+    choice(name: 'START_STAGE', choices: ['PREFLIGHT', 'CONTROL_PLANE', 'ADDONS', 'NODES', 'CONTROLLERS', 'VALIDATE'], description: 'Resume point after a failure'),
+    string(name: 'ROLLBACK_VERSION', defaultValue: '', description: 'ROLLBACK_ADDONS: the version whose default add-on versions to return to, e.g. 1.35'),
+    string(name: 'CHANGE_TICKET', defaultValue: '', description: 'Change record id. Mandatory.'),
+    string(name: 'APPROVERS', defaultValue: 'admin', description: 'Comma-separated Jenkins user ids who may approve the gates'),
+    string(name: 'CA_IMAGE_TAG', defaultValue: '', description: 'Cluster Autoscaler image for the NEW version, e.g. v1.36.0 (empty = skip that step)'),
+    booleanParam(name: 'PLAN_ONLY', defaultValue: true, description: 'Run the pre-flight and show the first plan, change nothing'),
+    booleanParam(name: 'AUTO_APPROVE', defaultValue: false, description: 'REHEARSAL ONLY: skip the approval gates'),
+  ]),
+  disableConcurrentBuilds(),
+  buildDiscarder(logRotator(numToKeepStr: '30')),
+])
+
+def stageOrder() { return ['PREFLIGHT', 'CONTROL_PLANE', 'ADDONS', 'NODES', 'CONTROLLERS', 'VALIDATE'] }
+def runStage(String s) { return stageOrder().indexOf(s) >= stageOrder().indexOf(params.START_STAGE) }
+
+// ---------- helpers ----------
+def up(String cmd) {            // run bash with short-lived credentials of the upgrader role
+  sh(script: "#!/bin/bash\nset -euo pipefail\n. scripts/assume-upgrader.sh\n" + cmd)
+}
+def upOut(String cmd) {
+  return sh(returnStdout: true, script: "#!/bin/bash\nset -euo pipefail\n. scripts/assume-upgrader.sh\n" + cmd).trim()
+}
+def kube(String cmd) {          // same, with a per-build kubeconfig for the cluster
+  up('export KUBECONFIG="$WORKSPACE/.kube-upgrade"\naws eks update-kubeconfig --name "$CLUSTER" --region "$AWS_REGION" >/dev/null\n' + cmd)
+}
+def withTf(Closure body) {
+  withCredentials([file(credentialsId: 'tf-eks-backend-hcl', variable: 'BACKEND_HCL'),
+                   file(credentialsId: 'tf-eks-tfvars', variable: 'EKS_TFVARS')]) { body() }
+}
+def varArgs(Map v) { return v.collect { k, x -> "-var ${k}=${x}" }.join(' ') }
+
+def initEnv() {
+  env.AWS_REGION = 'ap-south-1'
+  env.CLUSTER = 'petclinic-eks'
+  env.AWS_ACCOUNT = sh(returnStdout: true, script: 'aws sts get-caller-identity --query Account --output text').trim()
+  env.UPGRADER_ROLE_ARN = "arn:aws:iam::${env.AWS_ACCOUNT}:role/petclinic-eks-upgrader"
+  env.SNS_TOPIC_ARN = "arn:aws:sns:${env.AWS_REGION}:${env.AWS_ACCOUNT}:petclinic-ci-notifications"
+  if (!params.CHANGE_TICKET?.trim()) { error('CHANGE_TICKET is mandatory: every production change needs a change record id.') }
+  currentBuild.displayName = "#${env.BUILD_NUMBER} ${params.ACTION} ${params.TARGET_VERSION} ${params.CHANGE_TICKET}"
+}
+
+def notifySns(String subject, String msg) {
+  try {
+    node {
+      withEnv(["SUBJ=${subject}", "MSG=${msg}\n${env.BUILD_URL}"]) {
+        sh 'aws sns publish --region "$AWS_REGION" --topic-arn "$SNS_TOPIC_ARN" --subject "$SUBJ" --message "$MSG" >/dev/null'
+      }
+    }
+  } catch (ignored) { echo "notification failed: ${ignored}" }
+}
+
+def setFreeze(String value) {
+  node {
+    checkout scm
+    up('aws ssm put-parameter --name /petclinic/change-freeze --type String --value ' + value + ' --overwrite --region "$AWS_REGION" >/dev/null')
+  }
+}
+
+def gate(String question) {      // human approval, outside any node so no executor is held while waiting
+  if (params.AUTO_APPROVE) { echo "AUTO_APPROVE (rehearsal): ${question}"; return }
+  notifySns("Approval needed: EKS ${params.CHANGE_TICKET}", question)
+  timeout(time: 60, unit: 'MINUTES') {
+    def who = input(message: question, ok: 'Proceed', submitter: params.APPROVERS, submitterParameter: 'APPROVED_BY')
+    echo "Approved by: ${who}"
+  }
+}
+
+// One Terraform stage: plan -> guard -> approve -> apply -> verify -> approve to continue
+def terraformStage(String name, Map vars, String guard, int applyMinutes, String target, boolean nodesMayLag, boolean watchAvailability) {
+  def planStash = "tfplan-${name}"
+  stage("${name}: plan") {
+    node {
+      checkout scm
+      withTf { withEnv(["TF_EXTRA_VARS=${varArgs(vars)}"]) { up('bash scripts/upgrade-tf.sh plan') } }
+      sh 'tail -n 80 infra/eks/plan.txt'
+      sh "python3 scripts/tf-plan-guard.py infra/eks/plan.json ${guard}"
+      archiveArtifacts artifacts: 'infra/eks/plan.txt', fingerprint: true
+      stash name: planStash, includes: 'infra/eks/tfplan'
+    }
+  }
+  if (params.PLAN_ONLY) { return false }
+  gate("Apply stage ${name} (${params.CHANGE_TICKET})? Review the archived plan.txt of this build; the plan guard has already checked it.")
+  stage("${name}: apply") {
+    node {
+      checkout scm
+      unstash planStash
+      withTf {
+        timeout(time: applyMinutes, unit: 'MINUTES') {
+          if (watchAvailability) {
+            def finished = false
+            parallel(failFast: true,
+              apply: { try { up('bash scripts/upgrade-tf.sh apply') } finally { finished = true } },
+              watch: { while (!finished) { try { kube('date +%T; kubectl -n petclinic get deploy --no-headers') } catch (e) { echo "sample failed: ${e}" }; sleep(time: 45, unit: 'SECONDS') } }
+            )
+          } else {
+            up('bash scripts/upgrade-tf.sh apply')
+          }
+        }
+      }
+    }
+  }
+  stage("${name}: verify") {
+    node {
+      checkout scm
+      timeout(time: 20, unit: 'MINUTES') { kube((nodesMayLag ? 'NODES_MAY_LAG=1 ' : '') + "bash scripts/eks-upgrade-check.sh post ${target}") }
+    }
+  }
+  notifySns("EKS ${params.CHANGE_TICKET}: ${name} done", "Stage ${name} applied and verified.")
+  gate("Stage ${name} is applied and verified. Continue to the next stage?")
+  return true
+}
+
+// ---------- workflows ----------
+def doUpgrade() {
+  def target = params.TARGET_VERSION.trim()
+  if (!target) { error('TARGET_VERSION is required for ACTION=UPGRADE') }
+  def old = params.OLD_VERSION.trim()
+  def resuming = params.START_STAGE != 'PREFLIGHT'
+
+  stage('Pre-flight') {
+    node {
+      checkout scm
+      if (!old) { old = upOut('aws eks describe-cluster --name "$CLUSTER" --region "$AWS_REGION" --query cluster.version --output text') }
+      echo "Upgrading ${old} -> ${target}. Ticket ${params.CHANGE_TICKET}. PLAN_ONLY=${params.PLAN_ONLY}"
+      withEnv(["RESUMING=${resuming ? 1 : 0}"]) { up("bash scripts/upgrade-gates.sh ${old} ${target}") }
+      kube("bash scripts/eks-upgrade-check.sh pre ${target}")
+      kube("bash scripts/eks-upgrade-check.sh post ${resuming ? target : old}")    // baseline health must be clean before we touch anything
+      // the state in S3 can be restored from its version history: record which version this change starts from
+      up('aws s3api list-object-versions --bucket "petclinic-tfstate-${AWS_ACCOUNT}-${AWS_REGION}" --prefix eks/terraform.tfstate --max-items 1 --query "Versions[0].[VersionId,LastModified]" --output text | tee state-version.txt')
+      archiveArtifacts artifacts: 'state-version.txt', allowEmptyArchive: true
+    }
+  }
+  if (!resuming) {
+    // the infrastructure must already match Git: a clean plan with the OLD versions
+    stage('Pre-flight: no drift') {
+      node {
+        checkout scm
+        withTf { withEnv(["TF_EXTRA_VARS=${varArgs([kubernetes_version: old, addons_kubernetes_version: old, node_kubernetes_version: old, enable_upgrader_access: true])}"]) { up('bash scripts/upgrade-tf.sh plan') } }
+        sh 'python3 scripts/tf-plan-guard.py infra/eks/plan.json nodrift'
+      }
+    }
+  }
+  if (params.PLAN_ONLY) {
+    terraformStage('CONTROL_PLANE', [kubernetes_version: target, addons_kubernetes_version: old, node_kubernetes_version: old, enable_upgrader_access: true], 'control_plane', 45, target, true, false)
+    echo 'PLAN_ONLY: pre-flight passed and the control-plane plan was reviewed by the guard. Nothing was changed.'
+    return
+  }
+  gate("GO / NO-GO for ${params.CHANGE_TICKET}: upgrade ${old} -> ${target}. Pre-flight passed. Deployments will be frozen. Approve to start the change window?")
+  notifySns("EKS ${params.CHANGE_TICKET}: started", "Upgrade ${old} -> ${target} started. Deployments frozen.")
+  setFreeze('true')
+
+  if (runStage('CONTROL_PLANE')) {
+    terraformStage('CONTROL_PLANE', [kubernetes_version: target, addons_kubernetes_version: old, node_kubernetes_version: old, enable_upgrader_access: true], 'control_plane', 45, target, true, false)
+  }
+  if (runStage('ADDONS')) {
+    terraformStage('ADDONS', [kubernetes_version: target, addons_kubernetes_version: target, node_kubernetes_version: old, enable_upgrader_access: true], 'addons', 30, target, true, false)
+  }
+  if (runStage('NODES')) {
+    terraformStage('NODES', [kubernetes_version: target, addons_kubernetes_version: target, node_kubernetes_version: target, enable_upgrader_access: true], 'nodes', 60, target, false, true)
+  }
+  if (runStage('CONTROLLERS')) {
+    stage('Controllers') {
+      node {
+        checkout scm
+        if (params.CA_IMAGE_TAG.trim()) {
+          withTf {
+            kube('if helm status cluster-autoscaler -n kube-system >/dev/null 2>&1; then CA_IMAGE_TAG=' + params.CA_IMAGE_TAG.trim() + ' bash scripts/autoscaler-install.sh; else echo "Cluster Autoscaler is not installed: skipped"; fi')
+          }
+        } else {
+          echo 'CA_IMAGE_TAG empty: Cluster Autoscaler step skipped. Check the other Helm releases listed in the pre-flight output by hand.'
+        }
+      }
+    }
+  }
+  if (runStage('VALIDATE')) {
+    stage('Validate') {
+      node {
+        checkout scm
+        timeout(time: 30, unit: 'MINUTES') {
+          kube("bash scripts/eks-upgrade-check.sh post ${target}")
+          kube('bash scripts/security-check.sh')
+        }
+      }
+    }
+    setFreeze('false')
+    notifySns("EKS ${params.CHANGE_TICKET}: SUCCESS", "Upgrade to ${target} validated. Deployments unfrozen. Remember: update kubectl on this server and your laptop, disable enable_upgrader_access, run one service deploy.")
+  }
+}
+
+def doSyncAccess() {
+  stage('Sync API access') {
+    node {
+      checkout scm
+      def live = upOut('aws eks describe-cluster --name "$CLUSTER" --region "$AWS_REGION" --query cluster.version --output text')
+      def nodes = upOut('aws eks describe-nodegroup --cluster-name "$CLUSTER" --nodegroup-name "${CLUSTER}-default" --region "$AWS_REGION" --query nodegroup.version --output text')
+      withTf { withEnv(["TF_EXTRA_VARS=${varArgs([kubernetes_version: live, addons_kubernetes_version: live, node_kubernetes_version: nodes, enable_upgrader_access: true])}"]) { up('bash scripts/upgrade-tf.sh plan') } }
+      sh 'python3 scripts/tf-plan-guard.py infra/eks/plan.json access_sync'
+      archiveArtifacts artifacts: 'infra/eks/plan.txt'
+      stash name: 'tfplan-sync', includes: 'infra/eks/tfplan'
+    }
+  }
+  if (params.PLAN_ONLY) { echo 'PLAN_ONLY: nothing applied.'; return }
+  gate("Apply the API allow-list change for ${params.CHANGE_TICKET}?")
+  stage('Sync API access: apply') {
+    node { checkout scm; unstash 'tfplan-sync'; withTf { timeout(time: 20, unit: 'MINUTES') { up('bash scripts/upgrade-tf.sh apply') } } }
+  }
+}
+
+def doRollbackAddons() {
+  def back = params.ROLLBACK_VERSION.trim()
+  if (!back) { error('ROLLBACK_VERSION is required for ACTION=ROLLBACK_ADDONS') }
+  stage('Rollback add-ons: plan') {
+    node {
+      checkout scm
+      def live = upOut('aws eks describe-cluster --name "$CLUSTER" --region "$AWS_REGION" --query cluster.version --output text')
+      def nodes = upOut('aws eks describe-nodegroup --cluster-name "$CLUSTER" --nodegroup-name "${CLUSTER}-default" --region "$AWS_REGION" --query nodegroup.version --output text')
+      withTf { withEnv(["TF_EXTRA_VARS=${varArgs([kubernetes_version: live, addons_kubernetes_version: back, node_kubernetes_version: nodes, enable_upgrader_access: true])}"]) { up('bash scripts/upgrade-tf.sh plan') } }
+      sh 'python3 scripts/tf-plan-guard.py infra/eks/plan.json rollback_addons'
+      archiveArtifacts artifacts: 'infra/eks/plan.txt'
+      stash name: 'tfplan-rollback', includes: 'infra/eks/tfplan'
+    }
+  }
+  if (params.PLAN_ONLY) { echo 'PLAN_ONLY: nothing applied.'; return }
+  gate("Roll the add-ons back to the ${back} defaults for ${params.CHANGE_TICKET}? (The old add-on versions must still support the current control plane.)")
+  stage('Rollback add-ons: apply') {
+    node { checkout scm; unstash 'tfplan-rollback'; withTf { timeout(time: 30, unit: 'MINUTES') { up('bash scripts/upgrade-tf.sh apply') } } }
+  }
+  stage('Rollback add-ons: verify') {
+    node { checkout scm; kube("NODES_MAY_LAG=1 bash scripts/eks-upgrade-check.sh post " + upOut('aws eks describe-cluster --name "$CLUSTER" --region "$AWS_REGION" --query cluster.version --output text')) }
+  }
+  notifySns("EKS ${params.CHANGE_TICKET}: add-ons rolled back", "Add-ons returned to the ${back} defaults. Deployments remain FROZEN until you run ACTION=UNFREEZE.")
+}
+
+// ---------- main ----------
+timestamps {
+  try {
+    stage('Init') { node { checkout scm; initEnv() } }
+    if (params.ACTION == 'UNFREEZE') {
+      stage('Unfreeze') { setFreeze('false'); notifySns("EKS ${params.CHANGE_TICKET}: unfrozen", 'Change freeze cleared manually.') }
+    } else if (params.ACTION == 'SYNC_ACCESS') {
+      doSyncAccess()
+    } else if (params.ACTION == 'ROLLBACK_ADDONS') {
+      doRollbackAddons()
+    } else {
+      doUpgrade()
+    }
+  } catch (err) {
+    currentBuild.result = 'FAILURE'
+    notifySns("EKS ${params.CHANGE_TICKET}: FAILED", "Run failed or was aborted: ${err}. Deployments STAY FROZEN. Investigate, then resume with START_STAGE, roll back, or run ACTION=UNFREEZE.")
+    throw err
+  }
+}
