@@ -38,3 +38,8 @@ output "log_group_name" {
   description = "CloudWatch log group that receives the application logs"
   value       = aws_cloudwatch_log_group.app.name
 }
+
+output "upgrader_role_arn" {
+  description = "Role assumed by the EKS upgrade pipeline"
+  value       = aws_iam_role.upgrader.arn
+}
